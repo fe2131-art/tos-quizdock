@@ -1,0 +1,207 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # QuizDock 0.19.0 is a self-
+    # hosted live quiz for a trusted
+    # LAN: a host presents questions
+    # on the big screen and players
+    # join from their phones with a
+    # PIN or QR code. Open
+    # http://<NAS>:19054 after
+    # install. Packaged unmodified
+    # from the upstream standalone
+    # image fchaussin/quizdock:stand
+    # alone-0.19.0 (app plus bundled
+    # PostgreSQL and Redis in one
+    # container, version-pinned for
+    # amd64 and arm64, verified from
+    # the Docker Hub API), not
+    # latest. Licence: MIT (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt).
+    # QuizDock is a project of its
+    # upstream authors and the name
+    # is not used to endorse this
+    # package.
+    image: fchaussin/quizdock:standalone-0.19.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the app data
+    # folder's data/ is /data in the
+    # container. It holds postgres/
+    # (the bundled database), media/
+    # (uploaded quiz media), store/
+    # (sample quiz catalogue) and
+    # admin-token.txt (the generated
+    # administration token, mode
+    # 600). Privacy: quizzes, player
+    # names, results and media live
+    # only in this folder; deleting
+    # the app data folder deletes
+    # them together. Treat the
+    # folder and its backups as
+    # private. Use a local disk, not
+    # an SMB/NFS share (database
+    # locking), and run only one
+    # instance on the same data
+    # folder.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Web UI on port 19054 (3000
+    # inside the container, the only
+    # published port). WARNING: this
+    # package has NO login by design
+    # (AUTH_MODE=none): anyone who
+    # can reach port 19054 can take
+    # the host seat by typing a
+    # name, and players join a game
+    # with its PIN. The upstream
+    # project calls the standalone
+    # image suitable for a first try
+    # or a small trusted network,
+    # not for production. Keep port
+    # 19054 on a trusted LAN only,
+    # never expose it directly to
+    # the internet or through port
+    # forwarding, and reach it from
+    # outside only through a VPN.
+    # Claim the host seat promptly
+    # and lock it with a passphrase
+    # when you claim it, so your
+    # name alone cannot be reused by
+    # someone else on the LAN. The
+    # bundled PostgreSQL (5432) and
+    # Redis (6379) listen on
+    # loopback inside the container
+    # only and are not published.
+    ports:
+      - "19054:3000"
+    # No secret is written in this
+    # file. Local mode is explicit
+    # (AUTH_MODE=none; OIDC would
+    # need an external identity
+    # provider and is not used). The
+    # setup wizard is skipped so no
+    # setup token is printed to the
+    # log, demo mode is off, open
+    # lobbies are unlisted (a lobby
+    # is reached by PIN, link or QR
+    # code only), the daily update
+    # check to GitHub is off, the
+    # community quiz store is
+    # disabled (empty
+    # QUIZ_STORE_URL), the editor's
+    # external media-library links
+    # are hidden, and Prisma
+    # checkpoint reporting is
+    # disabled. With these settings
+    # the server makes no outgoing
+    # requests of its own; the only
+    # network traffic is the
+    # browsers and phones you
+    # connect yourself, plus any
+    # link you choose to open from
+    # the page.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/data
+      - AUTH_MODE=none
+      - UPDATE_CHECK=false
+      - LOBBY_LISTING=unlisted
+      - MEDIA_LIBRARY_LINKS=none
+      - DEMO_MODE=false
+      - SETUP_WIZARD=skip
+      - QUIZ_STORE_URL=
+      - CHECKPOINT_DISABLE=1
+      - APP_LANG=en
+    # First start only: generate a
+    # random administration token
+    # into /data/admin-token.txt
+    # (mode 600, via a temporary
+    # file so a failed start cannot
+    # leave an empty one) and hand
+    # it to the app as ADMIN_TOKEN.
+    # In local mode the web
+    # administration changes nothing
+    # without this token; read it
+    # with the TOS file manager when
+    # you need to change instance
+    # settings. The token is never
+    # printed to the log. The
+    # upstream entrypoint then
+    # initializes the bundled
+    # PostgreSQL and Redis and
+    # starts the app under tini.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        if [ ! -s /data/admin-token.txt ]; then
+          umask 077
+          node -e "process.stdout.write(require('crypto').randomBytes(24).toString('hex'))" > /data/.admin-token.tmp
+          chmod 600 /data/.admin-token.tmp
+          mv /data/.admin-token.tmp /data/admin-token.txt
+        fi
+        ADMIN_TOKEN=$(cat /data/admin-token.txt)
+        export ADMIN_TOKEN
+        exec /usr/bin/tini -- /usr/local/bin/start.sh
+    # Runs as the unprivileged
+    # quizdock user 65532:65532 from
+    # the first process, the same
+    # user the upstream image
+    # declares (USER quizdock, uid
+    # 65532); there is no root phase
+    # and no capability is
+    # requested. The bundled
+    # PostgreSQL and Redis also run
+    # as this user and listen on
+    # loopback only. The app only
+    # writes in the app data folder;
+    # the program files are world-
+    # readable. The app data folder
+    # must be writable by uid 65532
+    # and gid 65532. No privileged
+    # mode, host networking or
+    # devices are used.
+    user: "65532:65532"
+    # Real probe: the upstream
+    # readiness endpoint reports
+    # whether the app, its bundled
+    # PostgreSQL and its Redis are
+    # all answering. It only talks
+    # to 127.0.0.1 inside the
+    # container and needs no
+    # credential. First start
+    # initializes the database and
+    # takes longer, hence the
+    # generous start period.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    # Third-party API disclosure:
+    # this package sends no
+    # telemetry. The update check,
+    # community quiz store, external
+    # media-library links and Prisma
+    # checkpoint reporting are all
+    # disabled above, so the server
+    # makes no outgoing requests of
+    # its own and works offline on
+    # your LAN; the only network
+    # traffic is the browsers and
+    # phones you connect to port
+    # 19054 yourself. There is no
+    # login: keep the port on a
+    # trusted LAN only and never
+    # expose it directly to the
+    # internet.
+
+x-app-meta:
+  web:
+    port: 19054
+    protocol: http
